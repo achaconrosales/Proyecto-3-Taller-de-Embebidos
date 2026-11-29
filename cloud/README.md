@@ -1,0 +1,11 @@
+# ThingsBoard Cloud
+
+Crear el dispositivo `EBAIS-01` en **Entities → Devices**. Usar el token y el broker regional de *Check connectivity* en la configuración privada descrita en [la guía de laboratorio](../LABORATORIO.md). El token de dispositivo no es la contraseña de la cuenta.
+
+Para generar el panel desde la raíz: `jq -n -f cloud/dashboard.jq > /tmp/ebais-dashboard.json`. En **Dashboards → Import dashboard** seleccionar el JSON generado. El alias `Nodo EBAIS` selecciona `EBAIS-01`; si cambia el nombre, editar el alias. El panel tiene diez widgets. Configurar como RPC de dos vías el interruptor (`getRele`, `setRele` booleano), la perilla (`setUmbral`, número entre 3 y 40) y el botón (`silenciarAlarma`, `{}`). La respuesta del interruptor refleja GPIO25, no la orden. El valor confirmado del umbral se muestra en su serie. Añadir referencias a 2 y 8 °C en la curva de temperatura.
+
+En **Alarm rules** o en el perfil del dispositivo según versión, asociar las reglas al nodo: puerta abierta cuando `t_puerta_s > 60` (advertencia), temperatura superior al umbral o inferior a 2 °C durante 30 s (críticas), diferencia entre `rele` y `rele_fb` durante 3 s (mayor), DHT22 inválido cuando `dht_ok == 0` (mayor), e inactividad tras 60 s. Para comparar dos series, usar un campo calculado con ambos argumentos numéricos; por ejemplo `temp > umbral` o `rele != rele_fb`. Aceptar temperatura solo con `dht_ok == 1`. Configurar cierre con la condición inversa. Para inclinación, comparar la cuenta contra la muestra anterior y detectar únicamente incrementos. En **Notification center**, añadir un destinatario de prueba y una regla al crear una alarma crítica.
+
+Verificar primero *Latest telemetry*: se esperan registros cada 2 s incluso con `dht_ok=0`, pero sin `temp` ni `hum` en ese caso. Luego provocar una excursión >30 s, verificar notificación y cierre, medir un RPC y ejecutar el ensayo de red de 30 s. La importación en una cuenta y los resultados de esta prueba requieren acceso real al tenant.
+
+Referencia: [API MQTT de ThingsBoard Cloud](https://thingsboard.io/docs/paas/reference/mqtt-api/).
