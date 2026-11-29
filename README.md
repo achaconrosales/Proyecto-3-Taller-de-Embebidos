@@ -1,10 +1,12 @@
-# Monitor de cadena de frío de vacunas — ESP32 + FreeRTOS + ThingsBoard
+# Monitor de cadena de frío de vacunas — ESP32 + DHT22 + FreeRTOS + ThingsBoard
+
+**Para montar, compilar y probar:** [guía del firmware y validación de laboratorio](LABORATORIO.md). **Para configurar la nube:** [panel, RPC y alarmas](cloud/README.md). Este documento conserva el diseño académico; la guía identifica el reparto final de tareas y las pruebas efectivamente realizadas. Es un prototipo educativo, no un monitor certificado para uso clínico.
 
 **III Proyecto: Sistemas Embebidos para aplicaciones Edge to Cloud** · Taller de Sistemas Embebidos · Instituto Tecnológico de Costa Rica · II Semestre 2026
 
 Este proyecto es un nodo IoT que monitorea y controla la cadena de frío de las refrigeradoras y los termos de vacunas en EBAIS rurales, alineado con el **ODS 3 (meta 3.8)**. Una ESP32 con FreeRTOS mide temperatura, humedad, apertura de puerta y volcamiento, controla un actuador con retroalimentación de estado y se sincroniza con ThingsBoard por MQTT.
 
-- **Variables físicas:** temperatura y humedad (SHTC3, I2C), luz para detectar la puerta abierta (fotosensor TO-18) e inclinación (SW-520D).
+- **Variables físicas:** temperatura y humedad (DHT22, DATA en GPIO21), luz para detectar la puerta abierta (fotosensor TO-18) e inclinación (SW-520D).
 - **Actuador con retroalimentación:** un relé enciende un ventilador de 5 V, que representa el compresor; un divisor resistivo confirma que la carga recibió voltaje.
 - **Alarma local:** buzzer y LEDs que funcionan aunque no haya red; un botón la silencia.
 - **Nube:** telemetría JSON por MQTT, RPC para cambiar el umbral y forzar la ventilación, alarmas en el motor de reglas y un panel de control.
@@ -44,16 +46,76 @@ Este proyecto es un nodo IoT que monitorea y controla la cadena de frío de las 
 
 ## 2. Hardware (capa Edge)
 
-Toda la lógica del nodo trabaja a 3,3 V. Solo el relé, el ventilador y el buzzer usan 5 V, tomados del pin VIN/5V de la placa.
+### Diagrama de cableado para protoboard
+
+**Vista de Wokwi:** [abrir la imagen completa](wokwi/completo/montaje.png) o [abrir el diagrama editable](wokwi/completo/diagram.json). Para recuperar el montaje en el navegador, abrir un [proyecto ESP32 nuevo](https://wokwi.com/projects/new/esp32) y reemplazar el contenido de su pestaña `diagram.json` por el del archivo editable. El ventilador y la etapa del transistor se representan mediante bornes rotulados.
+
+Cablear **con el USB desconectado**. Los números son GPIO, no posiciones en la hilera. El USB alimenta la placa: **3V3** para sensores, **5V** para bobina, ventilador y buzzer; todos los GND son comunes. Antes de conectar las cargas, verificar en el esquema de la placa que el pin entrega 5 V desde USB y que el puerto, cable y camino de alimentación admiten la corriente total. El ventilador (160 mA nominales) y la bobina (unos 72 mA) ya suman 232 mA, sin ESP32, buzzer ni pico de arranque. Medir 5 V en vacío no demuestra capacidad de corriente. Si no se conoce el límite, no alimentar las cargas desde la placa.
+
+**1. Sensores y pulsadores** (el punto `o` indica una unión eléctrica):
+
+```text
+ESP32 / alimentación                       Componente
+
+3V3 -------------------------------------- DHT22 pin 1: VCC
+3V3 ----[4,7 kΩ]----o--------------------- DHT22 pin 2: DATA
+GPIO21 -------------'                      DHT22 pin 3: sin conectar
+GND -------------------------------------- DHT22 pin 4: GND
+
+3V3 ---- K (cátodo) [fotodiodo] A (ánodo) ----o---- GPIO34 (ADC)
+                                             |
+                                                                                     [100 kΩ]
+                                             |
+                                            GND
+
+GPIO27 --------[SW-520D, dos terminales]----------- GND
+GPIO32 --------[B1, normalmente abierto: silencio]- GND
+GPIO33 --------[B2, normalmente abierto: modo]----- GND
+```
+
+El orden del **DHT22 suelto** es de izquierda a derecha con la rejilla hacia ti y las patas hacia abajo. Si es un módulo de tres pines, seguir sus etiquetas `+`, `DATA/OUT`, `−`; no duplicar el pull-up si ya está instalado. El **LED blanco** rotulado **Fotodiodo TO-18** representa las dos patas del fotodiodo: cátodo (`C` en Wokwi, `K` en el esquema) a 3V3; ánodo (`A`) a GPIO34 y a un extremo de la resistencia de 100 kΩ. El otro extremo va a GND. Es solo un símbolo de cableado: no simula la respuesta a la luz ni sustituye al fotodiodo real. Confirmar la polaridad del componente real: TO-18 identifica el encapsulado, no el patillaje. El SW-520D y los botones usan los pull-ups internos del firmware.
+
+**2. Relé, ventilador y confirmación de tensión:**
+
+```text
+5V de la placa ---- VCC del módulo
+GND --------------- GND del módulo
+GPIO26 ------------ IN del módulo (activo en bajo; compatible con 3,3 V)
+
+5V de la placa ---- COM     NO ----o---- rojo (+) del ventilador
+                            NC     |     negro (-) del ventilador ---- GND
+                         sin usar  |
+                                   '----[10 kΩ]----o----[15 kΩ]---- GND
+                                                   |
+                                                 GPIO25
+```
+
+Este montaje requiere un **módulo** con etapa de control incorporada. Su entrada IN debe ser activa en bajo, admitir lógica de 3,3 V y no aplicar 5 V al GPIO. El Songle suelto no tiene IN: no conectar su bobina a GPIO26. Probar primero sin ventilador: el punto medio del divisor, aún separado de GPIO25, debe medir unos 0 V apagado y 3,0 V activado. El retorno mide tensión, no giro.
+
+**3. Buzzer y LEDs:**
+
+```text
+5V de la placa --o---- (+) buzzer activo (−) ----o---- colector NPN
+                 |                               |
+                 '---- K [diodo 1N4148] A --------'
+GPIO13 ----[1 kΩ]---- base NPN
+GND ----------------- emisor NPN
+
+GPIO4  ----[330 Ω]---- ánodo LED rojo     cátodo ---- GND
+GPIO16 ----[330 Ω]---- ánodo LED verde    cátodo ---- GND
+GPIO17 ----[330 Ω]---- ánodo LED amarillo cátodo ---- GND
+```
+
+La **banda del diodo (K, cátodo) va al +5 V**; el ánodo va al colector. Identificar base, colector y emisor con la hoja de datos del transistor concreto. Cada LED lleva su propia resistencia.
 
 | Componente | Función en el sistema | Interfaz | Pin ESP32 |
 | --- | --- | --- | --- |
 | ESP32 (ESP32-D0WD, doble núcleo LX6, Wi-Fi) | Controlador, FreeRTOS, cliente MQTT | — | — |
-| SHTC3 (I2C, 0x70, 3,3 V) | Temperatura (variable crítica) y humedad | I2C | SDA 21, SCL 22 |
+| DHT22 / AM2302 (3,3 V) | Temperatura (variable crítica) y humedad | Digital de un hilo, captura RMT | DATA 21; GPIO22 libre |
 | Fotosensor TO-18 | Luz dentro del compartimento = puerta abierta y su duración | ADC1_CH6 | 34 |
 | SW-520D | Volcamiento o movimiento del termo o la refrigeradora | GPIO con interrupción, pull-up interno | 27 |
-| Relé 5 V de 1 canal (optoacoplado) | Enciende el ventilador (compresor simulado) | GPIO salida | 26 |
-| Divisor 10 kΩ / 20 kΩ desde el + del ventilador | Retroalimentación: confirma que la carga recibió voltaje | GPIO entrada | 25 |
+| Módulo de relé de 5 V con IN compatible con 3,3 V | Enciende el ventilador (compresor simulado) | GPIO salida, activo bajo | 26 |
+| Divisor 10 kΩ / 15 kΩ desde el + del ventilador | Retroalimentación: confirma que la carga recibió voltaje | GPIO entrada | 25 |
 | Ventilador 5 V | Actuador físico | Contacto NO del relé | — |
 | Buzzer activo TMB12A05 (5 V) + NPN (base con 1 kΩ) + diodo 1N4148 en antiparalelo | Alarma local sonora | GPIO salida | 13 |
 | LED rojo | Alarma local visual | GPIO salida | 4 |
@@ -66,13 +128,13 @@ Toda la lógica del nodo trabaja a 3,3 V. Solo el relé, el ventilador y el buzz
 
 - El fotosensor va en el ADC1 (GPIO32–39), porque el ADC2 no se puede usar mientras el Wi-Fi está activo.
 - **Fotosensor:** si es fototransistor, colector a 3V3 y emisor a GPIO34, con 10–47 kΩ a GND. Si es fotodiodo, cátodo a 3V3 y ánodo a GPIO34, con 100 kΩ–1 MΩ a GND.
-- **SHTC3:** funciona solo a 3,3 V (máximo 3,6 V). Si el módulo no trae resistencias pull-up en SDA/SCL, se agregan dos de 4,7 kΩ a 3V3.
-- **Divisor de retroalimentación:** 5 V × 20/(10+20) = 3,33 V, dentro del rango del GPIO.
-- **Relé:** hay que verificar si el módulo se activa en bajo (es lo común) y si acepta 3,3 V en IN.
+- **DHT22:** alimentar a 3V3, GND común y pull-up de 4,7–10 kΩ de DATA a 3V3 si el módulo no lo incorpora. En el sensor suelto visto desde la rejilla: VCC, DATA, NC, GND. En un módulo respetar la serigrafía. No alimentar DATA a 5 V.
+- **Divisor de retroalimentación:** 5 V × 15/(10+15) = 3,0 V en GPIO25.
+- **Relé:** GPIO26 controla IN; la etapa incorporada en el módulo alimenta la bobina.
 - **Buzzer TMB12A05:** es magnético, así que el diodo 1N4148 protege al transistor del pico de voltaje de la bobina. La pata "+" va a 5 V.
 - Se evitan los pines de arranque (0, 2, 5, 12, 15) y el GPIO14, que emite PWM al arrancar.
 
-**Materiales:** ESP32, SHTC3, fotosensor TO-18, SW-520D, relé de 5 V de 1 canal, ventilador de 5 V, buzzer activo TMB12A05, diodo 1N4148, transistor NPN (2N2222 o BC547), 3 LEDs con resistencias de 220–330 Ω, 2 pulsadores, y resistencias de 1 kΩ, 10 kΩ y 20 kΩ.
+**Materiales:** ESP32, DHT22 y su pull-up, fotodiodo TO-18 con 100 kΩ, SW-520D, módulo de relé de 5 V; ventilador de 5 V y divisor de 10 kΩ y 15 kΩ; buzzer activo con NPN, 1 kΩ y 1N4148; 3 LEDs con resistencias de 220–330 Ω y 2 pulsadores.
 
 ---
 
@@ -82,7 +144,7 @@ Cada requerimiento se traza a un objetivo específico (OE1–OE5) del instructiv
 
 | ID | Requerimiento | Tipo | Traza |
 | --- | --- | --- | --- |
-| RF-01 | Medir temperatura y humedad cada 500 ms | Funcional | OE2, Tarea A |
+| RF-01 | Ejecutar A cada 500 ms; adquirir temperatura y humedad con un intervalo mínimo de 2 s y señalar lectura inválida | Funcional | OE2, Tarea A |
 | RF-02 | Detectar la puerta abierta (con histéresis) y acumular su duración en segundos | Funcional | OE1 |
 | RF-03 | Contar eventos de volcamiento, con antirrebote | Funcional | OE1 |
 | RF-04 | Publicar telemetría JSON por MQTT cada 2 s | Funcional | OE3 |
@@ -129,7 +191,7 @@ sequenceDiagram
     actor Sup as Supervisor
 
     loop Cada 500 ms
-        A->>S: Lee SHTC3, fotosensor y eventos del SW-520D
+        A->>S: Lee luz y eventos; consulta DHT22 si han pasado al menos 2 s
         A->>A: Filtra, detecta puerta y excursión
         A-->>B: Excursión detectada (si aplica)
     end
@@ -151,7 +213,7 @@ sequenceDiagram
     B->>TB: v1/devices/me/rpc/response/{id} con el estado real
 ```
 
-1. Cada 500 ms la Tarea A lee el SHTC3, el fotosensor y los eventos del SW-520D; filtra y calcula el estado de la puerta.
+1. Cada 500 ms la Tarea A lee el fotosensor y los eventos del SW-520D; si han pasado al menos 2 s, lee el DHT22. Verifica checksum y rango, y calcula el estado de la puerta.
 2. La Tarea A evalúa los umbrales y, si hay excursión, avisa a la Tarea B. Cada 2 s pone un registro de telemetría en la cola.
 3. La Tarea B aplica el termostato: enciende o apaga el relé, lee la retroalimentación y maneja el buzzer y el LED rojo.
 4. La Tarea C toma el registro de la cola, lo convierte a JSON y lo publica en `v1/devices/me/telemetry`.
@@ -176,7 +238,7 @@ flowchart TD
     SYS --> CLOUD["Plataforma Cloud<br/>ThingsBoard"]
 
     EDGE --> CTRL["Controlador<br/>ESP32-D0WD"]
-    EDGE --> SENS["Sensado<br/>SHTC3, fotosensor TO-18, SW-520D"]
+    EDGE --> SENS["Sensado<br/>DHT22, fotosensor TO-18, SW-520D"]
     EDGE --> ACT["Actuación<br/>Relé 5 V, ventilador 5 V,<br/>divisor de retroalimentación"]
     EDGE --> UI["Interfaz local<br/>Buzzer, LEDs, botones B1 y B2"]
     EDGE --> PWR["Alimentación<br/>USB 5 V, regulador 3,3 V"]
@@ -196,13 +258,13 @@ flowchart LR
     subgraph EDGE["Nodo Edge"]
         direction LR
         ESP["ESP32-D0WD<br/>FreeRTOS<br/>Núcleo 0: Wi-Fi, C, E<br/>Núcleo 1: A, B, D"]
-        SHT["SHTC3<br/>Temperatura y humedad"] <-->|"I2C 21/22"| ESP
+        DHT["DHT22<br/>Temperatura y humedad"] <-->|"DATA GPIO21"| ESP
         FOTO["Fotosensor TO-18<br/>Luz: puerta abierta"] -->|"ADC1 GPIO34"| ESP
         TILT["SW-520D<br/>Volcamiento"] -->|"GPIO27 IRQ"| ESP
         BTN["Botones B1 y B2<br/>Silenciar, modo"] -->|"GPIO32/33"| ESP
-        ESP -->|"GPIO26"| RELE["Relé 5 V<br/>Contacto NO"]
+        ESP -->|"GPIO26 a IN"| RELE["Módulo de relé 5 V<br/>Contacto NO"]
         RELE --> FAN["Ventilador 5 V<br/>Compresor simulado"]
-        FAN --> DIV["Divisor 10k/20k<br/>Retroalimentación"]
+        FAN --> DIV["Divisor 10k/15k<br/>Retroalimentación"]
         DIV -->|"GPIO25"| ESP
         ESP -->|"GPIO 13, 4, 16, 17"| ALR["Buzzer y LEDs<br/>Alarma y estado local"]
     end
@@ -212,7 +274,7 @@ flowchart LR
     style ESP stroke-width:3px
 ```
 
-Los sensores entran a la ESP32 por I2C, ADC1 y GPIO con interrupción. El relé enciende el ventilador, y el divisor devuelve a GPIO25 el voltaje real de la carga, lo que cierra el lazo de retroalimentación del actuador.
+Los sensores entran a la ESP32 por DATA con captura RMT, ADC1 y GPIO con interrupción. El relé enciende el ventilador, y el divisor devuelve a GPIO25 el nivel de tensión de la carga; no mide el giro del ventilador.
 
 ---
 
@@ -263,7 +325,7 @@ Los rectángulos dobles son colas, los hexágonos son mutex y los óvalos son ru
 
 | Tarea | Prioridad | Núcleo | Activación | Pila (bytes) | Tiempo estimado | Función |
 | --- | --- | --- | --- | --- | --- | --- |
-| A – Muestreo | 10 | 1 | `vTaskDelayUntil` cada 500 ms | 4096 | ~1 ms de CPU + 13 ms de espera del SHTC3 (cede la CPU) | Lee sensores, filtra, detecta puerta y excursión, envía a la cola |
+| A – Muestreo | 10 | 1 | `vTaskDelayUntil` cada 500 ms | 4096 | Inicio DHT22 de 1,2 ms y espera acotada de captura RMT de hasta 20 ms cuando corresponde | Lee sensores, filtra y envía a la cola |
 | B – Control | 8 | 1 | Llega algo a `qComandos`, o cada 100 ms | 3072 | < 1 ms | Termostato con histéresis, relé y retroalimentación, alarma local, respuesta RPC |
 | C – Comunicaciones | 5 | 0 | Llega algo a `qTelemetria` (espera máxima 100 ms) | 6144 | 2–5 ms por publicación | JSON, publicación MQTT, eventos de reconexión, RPC hacia `qComandos` |
 | E – Respaldo | 4 | 0 | Cada 1 s, o al activarse `MQTT_OK` | 4096 | Según el lote | Búfer circular de 300 registros, reenvío en lotes con `ts` |
@@ -311,8 +373,9 @@ El dispositivo se conecta por MQTT con su token de acceso, publica telemetría c
 
 | Clave | Unidad | Origen |
 | --- | --- | --- |
-| `temp` | °C | SHTC3, media móvil |
-| `hum` | % HR | SHTC3 |
+| `temp` | °C | DHT22, media móvil de hasta 3 lecturas válidas |
+| `hum` | % HR | DHT22 |
+| `dht_ok` | 0–1 | Si vale 0, se omiten `temp` y `hum`, se alarma y se apaga el relé en AUTO |
 | `luz` | cuentas ADC | Fotosensor |
 | `puerta` / `t_puerta_s` | 0–1 / s | Tarea A, con histéresis |
 | `inclinaciones` | eventos | SW-520D |
