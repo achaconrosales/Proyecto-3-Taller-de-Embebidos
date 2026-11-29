@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "author": "Proyecto EBAIS",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": -40, "left": -240, "attrs": {} },
+    { "type": "wokwi-breadboard-mini", "id": "bb", "top": 8, "left": -15, "attrs": {} },
+    { "type": "wokwi-dht22", "id": "dht", "top": -160, "left": 30, "attrs": {} },
+    { "type": "wokwi-resistor", "id": "pullup", "top": 185, "left": 35, "attrs": { "value": "4700" } },
+    { "type": "wokwi-text", "id": "legend", "top": 240, "left": -225, "attrs": { "text": "DHT22 de frente:  1 VCC   |   2 DATA   |   3 libre   |   4 GND\nRojo: 3V3     Amarillo: GPIO21     Negro: GND\nResistencia: 4,7 kΩ entre rojo y amarillo" } }
+  ],
+  "connections": [
+    [ "esp:3V3", "bb:5t.e", "red", [ "h-20", "v205", "h186" ] ],
+    [ "esp:21", "bb:9t.e", "gold", [ "h35", "v35" ] ],
+    [ "esp:GND.2", "bb:13t.e", "black", [ "h52", "v135" ] ],
+    [ "dht:VCC", "bb:5t.a", "red", [ "v20" ] ],
+    [ "dht:SDA", "bb:9t.a", "gold", [ "v32" ] ],
+    [ "dht:GND", "bb:13t.a", "black", [ "v44" ] ],
+    [ "pullup:1", "bb:5t.c", "red", [ "h-16" ] ],
+    [ "pullup:2", "bb:9t.c", "gold", [ "h16" ] ]
+  ]
+}
