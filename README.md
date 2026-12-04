@@ -402,7 +402,7 @@ El dispositivo se conecta por MQTT con su token de acceso, publica telemetría c
 | --- | --- | --- |
 | Excursión alta | `temp` > umbral durante 30 s | Crítica |
 | Excursión baja (congelamiento) | `temp` < 2 °C durante 30 s | Crítica |
-| Puerta abierta | `t_puerta_s` > 60 | Advertencia |
+| Puerta abierta | `t_puerta_s` ≥ 10 | Advertencia |
 | Volcamiento | `inclinaciones` aumenta | Advertencia |
 | Falla de actuador | `rele` ≠ `rele_fb` durante 3 s | Mayor |
 | Nodo sin datos | Sin telemetría por 60 s (inactividad) | Mayor |

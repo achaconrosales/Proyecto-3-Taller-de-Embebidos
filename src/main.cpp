@@ -12,9 +12,14 @@ TaskHandle_t tasks[5];
 State state{false,false,false,true,8};
 std::atomic_uint losses{0}, pending{0}, stackMin[5]{};
 static SemaphoreHandle_t tiltEvents;
+static std::atomic_uint tiltOpenings{0};
 static bool dhtReady;
 static constexpr int relayPin = 26;
 static void IRAM_ATTR tiltEdge() {
+    if (gpio_get_level(GPIO_NUM_27)) {
+        tiltOpenings.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     static uint32_t previous;
     uint32_t now = micros();
     if (now - previous < 75000) return;
@@ -81,6 +86,7 @@ static void control(void *) {
     bool muted = false, previousMute = false, previousMode = false;
     unsigned previousCauses = 0;
     uint32_t mismatch = 0;
+    TiltTimer tiltTimer;
     for (;;) {
         Command command{};
         bool received = xQueueReceive(commands, &command, pdMS_TO_TICKS(50));
@@ -95,14 +101,20 @@ static void control(void *) {
         if (digitalRead(relayPin) != level) { digitalWrite(relayPin, level); vTaskDelay(pdMS_TO_TICKS(30)); }
         local.feedback = digitalRead(25);
         if (local.relay == local.feedback) mismatch = millis();
+        unsigned openings = tiltOpenings.load(std::memory_order_relaxed);
+        bool tilted = tiltTimer.update(!digitalRead(27), openings, millis());
         unsigned causes = (!sample.valid) | ((sample.valid && sample.temp > local.high) << 1) |
-            ((sample.valid && sample.temp < 2) << 2) | ((sample.seconds > 60) << 3) |
-            ((millis() - mismatch >= 3000) << 4);
+            ((sample.valid && sample.temp < 2) << 2) | ((sample.seconds >= 10) << 3) |
+            ((millis() - mismatch >= 3000) << 4) | (tilted << 5);
         if (!causes || (causes & ~previousCauses)) muted = false;
-        local.alarm = causes != 0; previousCauses = causes;
+        local.alarm = causes != 0;
         if (local.alarm && ((mute && !previousMute) || (received && command.action == Silence))) muted = true;
         previousMute = mute;
-        digitalWrite(4, local.alarm); digitalWrite(13, local.alarm && !muted);
+        bool buzzing = local.alarm && !muted;
+        if (causes != previousCauses || bool(digitalRead(13)) != buzzing)
+            Serial.printf("alarm t=%lu causes=%x tilt=%u buzzer=%u\n", millis(), causes, tilted, buzzing);
+        previousCauses = causes;
+        digitalWrite(4, local.alarm); digitalWrite(13, buzzing);
         xSemaphoreTake(stateMutex, portMAX_DELAY); state = local; xSemaphoreGive(stateMutex);
         if (received && command.id[0]) {
             Reply reply{}; strlcpy(reply.id, command.id, sizeof(reply.id));
@@ -138,7 +150,7 @@ void setup() {
     commands=xQueueCreate(10,sizeof(Command)); replies=xQueueCreate(10,sizeof(Reply)); stateMutex=xSemaphoreCreateMutex();
     network=xEventGroupCreate(); health=xEventGroupCreate(); tiltEvents=xSemaphoreCreateCounting(255,0);
     configASSERT(telemetry && backup && latest && commands && replies && stateMutex && network && health && tiltEvents);
-    dhtReady=beginDht(); attachInterrupt(27,tiltEdge,FALLING);
+    dhtReady=beginDht(); attachInterrupt(27,tiltEdge,CHANGE);
     esp_task_wdt_config_t watchdog{5000,0,true};
     if (esp_task_wdt_status(nullptr)==ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(esp_task_wdt_init(&watchdog));
     else ESP_ERROR_CHECK(esp_task_wdt_reconfigure(&watchdog));

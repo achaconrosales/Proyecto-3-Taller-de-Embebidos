@@ -1,5 +1,28 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
+
+struct TiltTimer {
+    uint32_t started = 0, lastOpening = 0;
+    bool tracking = false, active = false, releasing = false;
+    uint32_t stableSince = 0;
+    bool update(bool closed, uint32_t openings, uint32_t now) {
+        if (active) {
+            if (closed || !releasing || openings != lastOpening) stableSince = now;
+            releasing = !closed;
+            lastOpening = openings;
+            if (releasing && now - stableSince >= 300) {
+                active = tracking = releasing = false;
+            }
+            return active;
+        }
+        if (!tracking || openings != lastOpening) started = now;
+        lastOpening = openings;
+        tracking = closed;
+        active = closed && now - started >= 5000;
+        return active;
+    }
+};
 
 inline bool thermostat(bool previous, bool valid, float temperature, float high) {
     if (!valid || temperature <= high - 1.0f) return false;
