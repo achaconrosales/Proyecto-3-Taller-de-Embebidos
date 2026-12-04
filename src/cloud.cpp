@@ -121,15 +121,16 @@ void storage(void *) {
             history.push(record);
         }
         if(inFlight>=0 && confirmed.load()==inFlight) {
+            Serial.printf("telemetry ack=%d\n",inFlight);
             while(history.count && history.at(0).sample.uptime<=lastSent) history.pop(1);
             inFlight=-1;
         }
         if(inFlight>=0 && millis()-sentAt>120000 && client && esp_mqtt_client_get_outbox_size(client)==0) inFlight=-1;
         pending=history.count;
-        if((xEventGroupGetBits(network)&2) && inFlight<0 && history.count) {
+        if((xEventGroupGetBits(network)&2) && inFlight<0 && history.count && millis()-sentAt>=1000) {
             timeval utc{}; gettimeofday(&utc,nullptr);
             int64_t offset=int64_t(utc.tv_sec)*1000+utc.tv_usec/1000-esp_timer_get_time()/1000;
-            size_t count=std::min<size_t>(20,history.count);
+            constexpr size_t count=1;
             auto batch=cJSON_CreateArray();
             for(size_t index=0;index<count;++index) appendRecord(batch,history.at(index),offset);
             auto values=cJSON_GetObjectItem(cJSON_GetArrayItem(batch,count-1),"values");
@@ -138,6 +139,7 @@ void storage(void *) {
             for(unsigned index=0;index<5;++index) { char key[]="stack_min_A"; key[10]+=(char)index; cJSON_AddNumberToObject(values,key,stackMin[index].load()); }
             char *json=cJSON_PrintUnformatted(batch);
             if(json) { confirmed=-1; inFlight=esp_mqtt_client_enqueue(client,"v1/devices/me/telemetry",json,0,1,0,true); cJSON_free(json); }
+            Serial.printf("telemetry enqueue=%d pending=%u\n",inFlight,unsigned(history.count));
             cJSON_Delete(batch); lastSent=history.at(count-1).sample.uptime; sentAt=millis();
         }
         xEventGroupSetBits(health,8);
